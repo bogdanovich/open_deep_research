@@ -3,7 +3,6 @@
 import asyncio
 from typing import Literal
 
-from langchain.chat_models import init_chat_model
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
@@ -41,6 +40,7 @@ from open_deep_research.state import (
 )
 from open_deep_research.utils import (
     anthropic_websearch_called,
+    create_chat_model,
     get_all_tools,
     get_api_key_for_model,
     get_model_token_limit,
@@ -50,11 +50,6 @@ from open_deep_research.utils import (
     openai_websearch_called,
     remove_up_to_last_ai_message,
     think_tool,
-)
-
-# Initialize a configurable model that we will use throughout the agent
-configurable_model = init_chat_model(
-    configurable_fields=("model", "max_tokens", "api_key"),
 )
 
 async def clarify_with_user(state: AgentState, config: RunnableConfig) -> Command[Literal["write_research_brief", "__end__"]]:
@@ -87,10 +82,9 @@ async def clarify_with_user(state: AgentState, config: RunnableConfig) -> Comman
     
     # Configure model with structured output and retry logic
     clarification_model = (
-        configurable_model
+        create_chat_model(**model_config)
         .with_structured_output(ClarifyWithUser)
         .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(model_config)
     )
     
     # Step 3: Analyze whether clarification is needed
@@ -140,10 +134,9 @@ async def write_research_brief(state: AgentState, config: RunnableConfig) -> Com
     
     # Configure model for structured research question generation
     research_model = (
-        configurable_model
+        create_chat_model(**research_model_config)
         .with_structured_output(ResearchQuestion)
         .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(research_model_config)
     )
     
     # Step 2: Generate structured research brief from user messages
@@ -203,10 +196,9 @@ async def supervisor(state: SupervisorState, config: RunnableConfig) -> Command[
     
     # Configure model with tools, retry logic, and model settings
     research_model = (
-        configurable_model
+        create_chat_model(**research_model_config)
         .bind_tools(lead_researcher_tools)
         .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(research_model_config)
     )
     
     # Step 2: Generate supervisor response based on current context
@@ -404,10 +396,9 @@ async def researcher(state: ResearcherState, config: RunnableConfig) -> Command[
     
     # Configure model with tools, retry logic, and settings
     research_model = (
-        configurable_model
+        create_chat_model(**research_model_config)
         .bind_tools(tools)
         .with_retry(stop_after_attempt=configurable.max_structured_output_retries)
-        .with_config(research_model_config)
     )
     
     # Step 3: Generate researcher response with system context
@@ -524,12 +515,12 @@ async def compress_research(state: ResearcherState, config: RunnableConfig):
     """
     # Step 1: Configure the compression model
     configurable = Configuration.from_runnable_config(config)
-    synthesizer_model = configurable_model.with_config({
-        "model": configurable.compression_model,
-        "max_tokens": configurable.compression_model_max_tokens,
-        "api_key": get_api_key_for_model(configurable.compression_model, config),
-        "tags": ["langsmith:nostream"]
-    })
+    synthesizer_model = create_chat_model(
+        model=configurable.compression_model,
+        max_tokens=configurable.compression_model_max_tokens,
+        api_key=get_api_key_for_model(configurable.compression_model, config),
+        tags=["langsmith:nostream"],
+    )
     
     # Step 2: Prepare messages for compression
     researcher_messages = state.get("researcher_messages", [])
@@ -647,7 +638,7 @@ async def final_report_generation(state: AgentState, config: RunnableConfig):
             )
             
             # Generate the final report
-            final_report = await configurable_model.with_config(writer_model_config).ainvoke([
+            final_report = await create_chat_model(**writer_model_config).ainvoke([
                 HumanMessage(content=final_report_prompt)
             ])
             

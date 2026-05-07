@@ -8,7 +8,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import aiohttp
-from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -30,6 +29,7 @@ from mcp import McpError
 from tavily import AsyncTavilyClient
 
 from open_deep_research.configuration import Configuration, SearchAPI
+from open_deep_research.openai_codex import create_chat_model
 from open_deep_research.prompts import summarize_webpage_prompt
 from open_deep_research.state import ResearchComplete, Summary
 
@@ -83,7 +83,7 @@ async def tavily_search(
     
     # Initialize summarization model with retry logic
     model_api_key = get_api_key_for_model(configurable.summarization_model, config)
-    summarization_model = init_chat_model(
+    summarization_model = create_chat_model(
         model=configurable.summarization_model,
         max_tokens=configurable.summarization_model_max_tokens,
         api_key=model_api_key,
@@ -678,7 +678,7 @@ def is_token_limit_exceeded(exception: Exception, model_name: str = None) -> boo
     provider = None
     if model_name:
         model_str = str(model_name).lower()
-        if model_str.startswith('openai:'):
+        if model_str.startswith('openai:') or model_str.startswith('openai-codex:') or model_str.startswith('openai-codex/'):
             provider = 'openai'
         elif model_str.startswith('anthropic:'):
             provider = 'anthropic'
@@ -789,6 +789,14 @@ MODEL_TOKEN_LIMITS = {
     "openai:gpt-4.1-mini": 1047576,
     "openai:gpt-4.1-nano": 1047576,
     "openai:gpt-4.1": 1047576,
+    "openai-codex:gpt-4.1-mini": 1047576,
+    "openai-codex:gpt-4.1": 1047576,
+    "openai-codex:gpt-5.4-mini": 1047576,
+    "openai-codex:gpt-5.4": 1047576,
+    "openai-codex/gpt-4.1-mini": 1047576,
+    "openai-codex/gpt-4.1": 1047576,
+    "openai-codex/gpt-5.4-mini": 1047576,
+    "openai-codex/gpt-5.4": 1047576,
     "openai:gpt-4o-mini": 128000,
     "openai:gpt-4o": 128000,
     "openai:o4-mini": 200000,
@@ -899,6 +907,8 @@ def get_api_key_for_model(model_name: str, config: RunnableConfig):
             return None
         if model_name.startswith("openai:"):
             return api_keys.get("OPENAI_API_KEY")
+        elif model_name.startswith("openai-codex:") or model_name.startswith("openai-codex/"):
+            return None
         elif model_name.startswith("anthropic:"):
             return api_keys.get("ANTHROPIC_API_KEY")
         elif model_name.startswith("google"):
@@ -907,6 +917,8 @@ def get_api_key_for_model(model_name: str, config: RunnableConfig):
     else:
         if model_name.startswith("openai:"): 
             return os.getenv("OPENAI_API_KEY")
+        elif model_name.startswith("openai-codex:") or model_name.startswith("openai-codex/"):
+            return None
         elif model_name.startswith("anthropic:"):
             return os.getenv("ANTHROPIC_API_KEY")
         elif model_name.startswith("google"):
