@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ from langchain_core.callbacks import (
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
 
@@ -46,7 +49,12 @@ class ChatOpenAICodex(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         token, account_id = self._get_token()
-        payload = self._build_payload(messages, stop=stop)
+        payload = self._build_payload(
+            messages,
+            stop=stop,
+            tools=kwargs.get("tools"),
+            tool_choice=kwargs.get("tool_choice"),
+        )
         headers = self._headers(token, account_id)
 
         with httpx.Client(timeout=self.timeout) as client:
@@ -68,7 +76,12 @@ class ChatOpenAICodex(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         token, account_id = self._get_token()
-        payload = self._build_payload(messages, stop=stop)
+        payload = self._build_payload(
+            messages,
+            stop=stop,
+            tools=kwargs.get("tools"),
+            tool_choice=kwargs.get("tool_choice"),
+        )
         headers = self._headers(token, account_id)
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
@@ -86,6 +99,8 @@ class ChatOpenAICodex(BaseChatModel):
         self,
         messages: list[BaseMessage],
         stop: list[str] | None = None,
+        tools: Sequence[dict[str, Any]] | None = None,
+        tool_choice: dict[str, Any] | str | None = None,
     ) -> dict[str, Any]:
         instructions: list[str] = []
         input_items: list[dict[str, Any]] = []
@@ -112,7 +127,52 @@ class ChatOpenAICodex(BaseChatModel):
             payload["instructions"] = "You are a research assistant."
         if stop:
             payload["stop"] = stop
+        if tools:
+            payload["tools"] = [_responses_tool_schema(tool) for tool in tools]
+        if tool_choice:
+            payload["tool_choice"] = _responses_tool_choice(tool_choice)
         return payload
+
+    def bind_tools(
+        self,
+        tools: Sequence[dict[str, Any] | type | Callable | BaseTool],
+        *,
+        tool_choice: dict[str, Any] | str | bool | None = None,
+        strict: bool | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Bind OpenAI-compatible tool schemas for LangChain structured output.
+
+        LangChain's default with_structured_output implementation is tool-call based.
+        This adapter accepts the same tool schema shape as ChatOpenAI and translates it
+        to the ChatGPT Codex Responses payload in _build_payload.
+        """
+        formatted_tools = [convert_to_openai_tool(tool, strict=strict) for tool in tools]
+        tool_names = [
+            tool["function"]["name"]
+            for tool in formatted_tools
+            if isinstance(tool, dict) and isinstance(tool.get("function"), dict)
+        ]
+
+        if tool_choice:
+            if isinstance(tool_choice, str):
+                if tool_choice in tool_names:
+                    tool_choice = {
+                        "type": "function",
+                        "function": {"name": tool_choice},
+                    }
+                elif tool_choice == "any":
+                    tool_choice = "required"
+            elif isinstance(tool_choice, bool):
+                tool_choice = "required"
+            elif not isinstance(tool_choice, dict):
+                raise ValueError(
+                    "Unrecognized tool_choice type. Expected str, bool, dict, or None. "
+                    f"Received: {tool_choice}"
+                )
+            kwargs["tool_choice"] = tool_choice
+
+        return super().bind(tools=formatted_tools, **kwargs)
 
     def _get_token(self) -> tuple[str, str]:
         path = _auth_path(self.auth_file)
@@ -146,7 +206,9 @@ class ChatOpenAICodex(BaseChatModel):
     @staticmethod
     def _chat_result(data: dict[str, Any]) -> ChatResult:
         text = _response_text(data)
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
+        tool_calls = _response_tool_calls(data)
+        message = AIMessage(content=text, tool_calls=tool_calls)
+        return ChatResult(generations=[ChatGeneration(message=message)])
 
 
 def is_openai_codex_model(model: str | None) -> bool:
@@ -282,6 +344,37 @@ def _strip_openai_codex_prefix(model: str) -> str:
     return model
 
 
+def _responses_tool_schema(tool: dict[str, Any]) -> dict[str, Any]:
+    """Convert OpenAI chat-completions tool schema to Responses function schema."""
+    if tool.get("type") != "function" or not isinstance(tool.get("function"), dict):
+        return tool
+
+    function = tool["function"]
+    converted: dict[str, Any] = {
+        "type": "function",
+        "name": function["name"],
+        "description": function.get("description", ""),
+        "parameters": function.get("parameters", {}),
+    }
+    if "strict" in function:
+        converted["strict"] = function["strict"]
+    return converted
+
+
+def _responses_tool_choice(tool_choice: dict[str, Any] | str) -> dict[str, Any] | str:
+    """Convert OpenAI chat-completions tool_choice to Responses shape."""
+    if not isinstance(tool_choice, dict):
+        return tool_choice
+
+    if tool_choice.get("type") != "function":
+        return tool_choice
+
+    function = tool_choice.get("function")
+    if isinstance(function, dict) and function.get("name"):
+        return {"type": "function", "name": function["name"]}
+    return tool_choice
+
+
 def _raise_for_status(response: httpx.Response) -> None:
     try:
         response.raise_for_status()
@@ -327,6 +420,7 @@ async def _parse_async_sse_lines(lines: Any) -> dict[str, Any]:
 def _collapse_response_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     final_data: dict[str, Any] | None = None
     output_text_parts: list[str] = []
+    output_items: list[dict[str, Any]] = []
 
     for event in events:
         event_type = event.get("type")
@@ -334,6 +428,10 @@ def _collapse_response_events(events: list[dict[str, Any]]) -> dict[str, Any]:
             delta = event.get("delta")
             if delta:
                 output_text_parts.append(delta)
+        elif event_type == "response.output_item.done":
+            item = event.get("item")
+            if isinstance(item, dict):
+                output_items.append(item)
         elif event_type == "response.completed":
             final_data = event.get("response") or {}
         elif event_type == "response.error":
@@ -341,11 +439,17 @@ def _collapse_response_events(events: list[dict[str, Any]]) -> dict[str, Any]:
             raise RuntimeError(f"openai-codex response error: {err}")
 
     if final_data is None:
-        return {"output_text": "".join(output_text_parts)}
+        data: dict[str, Any] = {"output_text": "".join(output_text_parts)}
+        if output_items:
+            data["output"] = output_items
+        return data
 
-    if output_text_parts and not final_data.get("output_text"):
+    if (output_text_parts and not final_data.get("output_text")) or output_items:
         final_data = dict(final_data)
+    if output_text_parts and not final_data.get("output_text"):
         final_data["output_text"] = "".join(output_text_parts)
+    if output_items and not final_data.get("output"):
+        final_data["output"] = output_items
     return final_data
 
 
@@ -369,3 +473,36 @@ def _response_text(data: dict[str, Any]) -> str:
         if parts:
             return "".join(parts)
     return ""
+
+
+def _response_tool_calls(data: dict[str, Any]) -> list[dict[str, Any]]:
+    output = data.get("output")
+    if not isinstance(output, list):
+        return []
+
+    tool_calls: list[dict[str, Any]] = []
+    for index, item in enumerate(output):
+        if not isinstance(item, dict) or item.get("type") != "function_call":
+            continue
+        name = item.get("name")
+        if not name:
+            continue
+
+        raw_args = item.get("arguments") or "{}"
+        if isinstance(raw_args, str):
+            args = json.loads(raw_args)
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            args = {}
+
+        call_id = item.get("call_id") or item.get("id") or f"call_{index}"
+        tool_calls.append(
+            {
+                "name": str(name),
+                "args": args,
+                "id": str(call_id),
+                "type": "tool_call",
+            }
+        )
+    return tool_calls
