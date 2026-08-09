@@ -241,13 +241,13 @@ def create_chat_model(
 def _auth_path(explicit: str | None) -> Path:
     if explicit:
         return Path(explicit).expanduser()
-    env_path = os.getenv("PICOCLAW_OPENAI_AUTH_FILE") or os.getenv("OPENAI_CODEX_AUTH_FILE")
+    env_path = os.getenv("MINTCLAW_OPENAI_AUTH_FILE") or os.getenv("OPENAI_CODEX_AUTH_FILE")
     if env_path:
         return Path(env_path).expanduser()
-    home = os.getenv("PICOCLAW_HOME")
+    home = os.getenv("MINTCLAW_HOME")
     if home:
         return Path(home).expanduser() / "auth.json"
-    return Path.home() / ".picoclaw" / "auth.json"
+    return Path.home() / ".mintclaw" / "auth.json"
 
 
 def _read_auth_store(path: Path) -> dict[str, Any]:
