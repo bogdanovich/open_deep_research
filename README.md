@@ -70,6 +70,11 @@ Open Deep Research supports a wide range of LLM providers via the [init_chat_mod
 
 > Note: the selected model will need to support [structured outputs](https://python.langchain.com/docs/integrations/chat/) and [tool calling](https://python.langchain.com/docs/how_to/tool_calling/).
 
+For `openai-codex/...` models, OAuth credentials are resolved in this order:
+an explicit model `auth_file`, `MINTCLAW_OPENAI_AUTH_FILE`,
+`OPENAI_CODEX_AUTH_FILE`, `$MINTCLAW_HOME/auth.json`, then
+`~/.mintclaw/auth.json`.
+
 > Note: For OpenRouter: Follow [this guide](https://github.com/langchain-ai/open_deep_research/issues/75#issuecomment-2811472408) and for local models via Ollama  see [setup instructions](https://github.com/langchain-ai/open_deep_research/issues/65#issuecomment-2743586318).
 
 #### Search API :mag:
